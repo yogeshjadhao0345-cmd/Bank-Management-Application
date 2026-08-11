@@ -1,0 +1,403 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <vector>
+#include <iomanip>
+#include <limits>
+#include <ctime>
+
+static unsigned long simpleHash(const std::string &input) {
+    unsigned long hash = 5381;
+    for (char c : input) {
+        hash = ((hash << 5) + hash) + static_cast<unsigned char>(c); // hash*33 + c
+    }
+    return hash;
+}
+
+class Transaction {
+public:
+    std::string type;   
+    double amount;
+    std::string timestamp;
+
+    Transaction() : amount(0.0) {}
+    Transaction(std::string t, double a) : type(std::move(t)), amount(a) {
+        timestamp = currentTimestamp();
+    }
+
+    static std::string currentTimestamp() {
+        std::time_t now = std::time(nullptr);
+        char buf[32];
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+        return std::string(buf);
+    }
+
+    std::string serialize() const {
+        std::ostringstream oss;
+        oss << type << "," << std::fixed << std::setprecision(2) << amount << "," << timestamp;
+        return oss.str();
+    }
+};
+
+class Person {
+protected:
+    std::string name;
+public:
+    Person() = default;
+    explicit Person(std::string n) : name(std::move(n)) {}
+    virtual ~Person() = default;
+    std::string getName() const { return name; }
+    virtual void display() const {
+        std::cout << "Name: " << name << "\n";
+    }
+};
+
+class Account : public Person {
+private:
+    long accountNumber;
+    unsigned long pinHash; 
+    double balance;
+    std::vector<Transaction> history;
+
+public:
+    Account() : accountNumber(0), pinHash(0), balance(0.0) {}
+
+    Account(long accNo, const std::string &holderName, const std::string &pin, double openingBalance)
+        : Person(holderName), accountNumber(accNo), pinHash(simpleHash(pin)), balance(openingBalance) {
+        history.emplace_back("OPEN", openingBalance);
+    }
+
+    long getAccountNumber() const { return accountNumber; }
+    double getBalance() const { return balance; }
+    unsigned long getPinHash() const { return pinHash; }
+
+    bool verifyPin(const std::string &pin) const {
+        return simpleHash(pin) == pinHash;
+    }
+
+    bool deposit(double amount) {
+        if (amount <= 0) return false;
+        balance += amount;
+        history.emplace_back("DEPOSIT", amount);
+        return true;
+    }
+
+    bool withdraw(double amount) {
+        if (amount <= 0 || amount > balance) return false;
+        balance -= amount;
+        history.emplace_back("WITHDRAW", amount);
+        return true;
+    }
+
+    void display() const override {
+        std::cout << "----------------------------------------\n";
+        std::cout << "Account No : " << accountNumber << "\n";
+        std::cout << "Holder     : " << name << "\n";
+        std::cout << "Balance    : Rs. " << std::fixed << std::setprecision(2) << balance << "\n";
+        std::cout << "----------------------------------------\n";
+    }
+
+    void printHistory() const {
+        std::cout << "Transaction history for account " << accountNumber << ":\n";
+        for (const auto &t : history) {
+            std::cout << "  [" << t.timestamp << "] " << t.type
+                      << " Rs. " << std::fixed << std::setprecision(2) << t.amount << "\n";
+        }
+    }
+
+    std::string serialize() const {
+        std::ostringstream oss;
+        oss << accountNumber << "|" << name << "|" << pinHash << "|"
+            << std::fixed << std::setprecision(2) << balance;
+        return oss.str();
+    }
+
+    static Account deserialize(const std::string &line) {
+        std::stringstream ss(line);
+        std::string accNoStr, nameStr, pinHashStr, balanceStr;
+        std::getline(ss, accNoStr, '|');
+        std::getline(ss, nameStr, '|');
+        std::getline(ss, pinHashStr, '|');
+        std::getline(ss, balanceStr, '|');
+
+        Account a;
+        a.accountNumber = std::stol(accNoStr);
+        a.name = nameStr;
+        a.pinHash = std::stoul(pinHashStr);
+        a.balance = std::stod(balanceStr);
+        return a;
+    }
+
+    std::string serializeTransactionLine(const Transaction &t) const {
+        std::ostringstream oss;
+        oss << accountNumber << "|" << t.serialize();
+        return oss.str();
+    }
+
+    void addLoadedTransaction(const Transaction &t) {
+        history.push_back(t);
+    }
+};
+
+class Bank {
+private:
+    std::vector<Account> accounts;
+    const std::string dataFile = "accounts.dat";
+    const std::string historyFile = "transactions.dat";
+
+    int findIndexByAccountNumber(long accNo) const {
+        for (size_t i = 0; i < accounts.size(); ++i) {
+            if (accounts[i].getAccountNumber() == accNo) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    long generateAccountNumber() const {
+        long maxNo = 100000; // starting range
+        for (const auto &a : accounts) {
+            if (a.getAccountNumber() >= maxNo) maxNo = a.getAccountNumber() + 1;
+        }
+        return maxNo;
+    }
+
+public:
+    
+    void loadFromFile() {
+        std::ifstream fin(dataFile);
+        if (fin.is_open()) {
+            std::string line;
+            while (std::getline(fin, line)) {
+                if (line.empty()) continue;
+                accounts.push_back(Account::deserialize(line));
+            }
+            fin.close();
+        }
+
+        std::ifstream hin(historyFile);
+        if (hin.is_open()) {
+            std::string line;
+            while (std::getline(hin, line)) {
+                if (line.empty()) continue;
+               
+                size_t bar = line.find('|');
+                if (bar == std::string::npos) continue;
+                long accNo = std::stol(line.substr(0, bar));
+                std::string rest = line.substr(bar + 1);
+
+                std::stringstream ss(rest);
+                std::string typeStr, amountStr, timeStr;
+                std::getline(ss, typeStr, ',');
+                std::getline(ss, amountStr, ',');
+                std::getline(ss, timeStr, ',');
+
+                Transaction t;
+                t.type = typeStr;
+                t.amount = std::stod(amountStr);
+                t.timestamp = timeStr;
+
+                int idx = findIndexByAccountNumber(accNo);
+                if (idx != -1) accounts[idx].addLoadedTransaction(t);
+            }
+            hin.close();
+        }
+    }
+
+    void saveAllToFile() const {
+        std::ofstream fout(dataFile, std::ios::trunc);
+        for (const auto &a : accounts) {
+            fout << a.serialize() << "\n";
+        }
+        fout.close();
+    }
+
+    void appendTransactionToFile(const Account &acc, const Transaction &t) const {
+        std::ofstream hout(historyFile, std::ios::app);
+        hout << acc.serializeTransactionLine(t) << "\n";
+        hout.close();
+    }
+
+    long createAccount(const std::string &name, const std::string &pin, double openingDeposit) {
+        long accNo = generateAccountNumber();
+        Account acc(accNo, name, pin, openingDeposit);
+        accounts.push_back(acc);
+        saveAllToFile();
+        appendTransactionToFile(acc, Transaction("OPEN", openingDeposit));
+        return accNo;
+    }
+
+    bool deposit(long accNo, const std::string &pin, double amount) {
+        int idx = findIndexByAccountNumber(accNo);
+        if (idx == -1 || !accounts[idx].verifyPin(pin)) return false;
+        if (!accounts[idx].deposit(amount)) return false;
+        saveAllToFile();
+        appendTransactionToFile(accounts[idx], Transaction("DEPOSIT", amount));
+        return true;
+    }
+
+    bool withdraw(long accNo, const std::string &pin, double amount) {
+        int idx = findIndexByAccountNumber(accNo);
+        if (idx == -1 || !accounts[idx].verifyPin(pin)) return false;
+        if (!accounts[idx].withdraw(amount)) return false;
+        saveAllToFile();
+        appendTransactionToFile(accounts[idx], Transaction("WITHDRAW", amount));
+        return true;
+    }
+
+    const Account* authenticate(long accNo, const std::string &pin) const {
+        int idx = findIndexByAccountNumber(accNo);
+        if (idx == -1 || !accounts[idx].verifyPin(pin)) return nullptr;
+        return &accounts[idx];
+    }
+
+    void displayAllAccounts() const {
+        if (accounts.empty()) {
+            std::cout << "No accounts found.\n";
+            return;
+        }
+        for (const auto &a : accounts) a.display();
+    }
+
+    bool accountExists(long accNo) const {
+        return findIndexByAccountNumber(accNo) != -1;
+    }
+};
+
+static void pause() {
+    if (std::cin.eof()) return;
+    std::cout << "\nPress Enter to continue...";
+    std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    std::cin.get();
+}
+
+static double readAmount(const std::string &prompt) {
+    double amt;
+    std::cout << prompt;
+    while (!(std::cin >> amt) || amt <= 0) {
+        std::cout << "Invalid amount. Please enter a positive number: ";
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    return amt;
+}
+
+static long readAccountNumber() {
+    long accNo;
+    std::cout << "Enter Account Number: ";
+    while (!(std::cin >> accNo)) {
+        std::cout << "Invalid input. Enter a numeric account number: ";
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    return accNo;
+}
+
+static std::string readPin() {
+    std::string pin;
+    std::cout << "Enter 4-digit PIN: ";
+    std::cin >> pin;
+    return pin;
+}
+
+static void printMenu() {
+    std::cout << "\n============ BANK MANAGEMENT SYSTEM ============\n";
+    std::cout << "1. Open New Account\n";
+    std::cout << "2. Deposit\n";
+    std::cout << "3. Withdraw\n";
+    std::cout << "4. Balance Enquiry\n";
+    std::cout << "5. View Transaction History\n";
+    std::cout << "6. View All Accounts\n";
+    std::cout << "7. Exit\n";
+    std::cout << "==================================================\n";
+    std::cout << "Enter your choice: ";
+}
+
+int main() {
+    Bank bank;
+    bank.loadFromFile();
+
+    std::cout << "Welcome to the C++ Bank Management Application\n";
+    std::cout << "(All customer data is stored persistently in accounts.dat / transactions.dat)\n";
+
+    int choice = 0;
+    do {
+        printMenu();
+        if (!(std::cin >> choice)) {
+            if (std::cin.eof()) {
+                std::cout << "\nInput closed. Exiting.\n";
+                break;
+            }
+            std::cin.clear();
+            std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            std::cout << "Invalid choice, try again.\n";
+            continue;
+        }
+
+        switch (choice) {
+            case 1: {
+                std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+                std::string name, pin;
+                std::cout << "Enter Full Name: ";
+                std::getline(std::cin, name);
+                pin = readPin();
+                double opening = readAmount("Enter Opening Deposit Amount: Rs. ");
+                long accNo = bank.createAccount(name, pin, opening);
+                std::cout << "\nAccount created successfully! Your Account Number is: " << accNo << "\n";
+                std::cout << "Please save this number, it is required for all transactions.\n";
+                break;
+            }
+            case 2: {
+                long accNo = readAccountNumber();
+                std::string pin = readPin();
+                double amount = readAmount("Enter Deposit Amount: Rs. ");
+                if (bank.deposit(accNo, pin, amount))
+                    std::cout << "Deposit successful.\n";
+                else
+                    std::cout << "Deposit failed. Check account number/PIN.\n";
+                break;
+            }
+            case 3: {
+                long accNo = readAccountNumber();
+                std::string pin = readPin();
+                double amount = readAmount("Enter Withdrawal Amount: Rs. ");
+                if (bank.withdraw(accNo, pin, amount))
+                    std::cout << "Withdrawal successful.\n";
+                else
+                    std::cout << "Withdrawal failed. Check account number/PIN/balance.\n";
+                break;
+            }
+            case 4: {
+                long accNo = readAccountNumber();
+                std::string pin = readPin();
+                const Account* acc = bank.authenticate(accNo, pin);
+                if (acc) {
+                    std::cout << std::fixed << std::setprecision(2);
+                    std::cout << "Current Balance: Rs. " << acc->getBalance() << "\n";
+                } else {
+                    std::cout << "Authentication failed.\n";
+                }
+                break;
+            }
+            case 5: {
+                long accNo = readAccountNumber();
+                std::string pin = readPin();
+                const Account* acc = bank.authenticate(accNo, pin);
+                if (acc) acc->printHistory();
+                else std::cout << "Authentication failed.\n";
+                break;
+            }
+            case 6:
+                bank.displayAllAccounts();
+                break;
+            case 7:
+                std::cout << "Thank you for using the Bank Management Application. Goodbye!\n";
+                break;
+            default:
+                std::cout << "Invalid choice, please select 1-7.\n";
+        }
+
+        if (choice != 7) pause();
+
+    } while (choice != 7);
+
+    return 0;
+}
